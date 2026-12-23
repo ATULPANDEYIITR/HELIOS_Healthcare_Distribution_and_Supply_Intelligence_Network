@@ -407,6 +407,148 @@ class HeliosService:
                 })
         return result
 
+
+    def audit_inventory(self) -> dict:
+        """Check database integrity, lot balances, movement links, and transfer pairs."""
+        with closing(self.database.connect()) as connection:
+            integrity_results = [
+                row[0] for row in connection.execute("PRAGMA integrity_check").fetchall()
+            ]
+            foreign_key_violations = [
+                dict(row) for row in connection.execute("PRAGMA foreign_key_check").fetchall()
+            ]
+            batch_rows = connection.execute(
+                """SELECT id, product_id, site_id, lot_number, quantity
+                   FROM inventory_batches ORDER BY id"""
+            ).fetchall()
+            movement_rows = connection.execute(
+                """SELECT m.id, m.movement_type, m.product_id, m.batch_id, m.site_id,
+                          m.quantity, m.transfer_id, b.product_id AS batch_product_id,
+                          b.site_id AS batch_site_id, b.lot_number
+                   FROM stock_movements m
+                   LEFT JOIN inventory_batches b ON b.id = m.batch_id
+                   ORDER BY m.id"""
+            ).fetchall()
+
+        batches = {row["id"]: dict(row) for row in batch_rows}
+        expected_balances = {batch_id: 0 for batch_id in batches}
+        seen_movements: set[int] = set()
+        batch_metadata_issues: list[dict] = []
+        transfer_pairs: dict[tuple[str, int, str], dict[str, list[dict]]] = {}
+        transfer_issues: list[dict] = []
+
+        for row in movement_rows:
+            movement = dict(row)
+            batch_id = movement["batch_id"]
+            if batch_id not in batches:
+                batch_metadata_issues.append({
+                    "movement_id": movement["id"],
+                    "reason": "movement references a missing inventory batch",
+                })
+            else:
+                seen_movements.add(batch_id)
+                if (
+                    movement["product_id"] != movement["batch_product_id"]
+                    or movement["site_id"] != movement["batch_site_id"]
+                ):
+                    batch_metadata_issues.append({
+                        "movement_id": movement["id"],
+                        "batch_id": batch_id,
+                        "reason": "movement product or site does not match its batch",
+                    })
+                direction = {
+                    "RECEIPT": 1,
+                    "TRANSFER_IN": 1,
+                    "DISPENSE": -1,
+                    "TRANSFER_OUT": -1,
+                }[movement["movement_type"]]
+                expected_balances[batch_id] += direction * movement["quantity"]
+
+            movement_type = movement["movement_type"]
+            transfer_id = movement["transfer_id"]
+            if movement_type in ("TRANSFER_OUT", "TRANSFER_IN"):
+                if not transfer_id:
+                    transfer_issues.append({
+                        "movement_id": movement["id"],
+                        "reason": "transfer movement is missing its transfer ID",
+                    })
+                else:
+                    key = (transfer_id, movement["product_id"], movement["lot_number"] or "")
+                    group = transfer_pairs.setdefault(key, {"out": [], "in": []})
+                    group["out" if movement_type == "TRANSFER_OUT" else "in"].append(movement)
+            elif transfer_id is not None:
+                transfer_issues.append({
+                    "movement_id": movement["id"],
+                    "reason": "non-transfer movement contains a transfer ID",
+                })
+
+        for batch_id in batches:
+            if batch_id not in seen_movements:
+                batch_metadata_issues.append({
+                    "batch_id": batch_id,
+                    "reason": "inventory batch has no stock movement history",
+                })
+
+        balance_mismatches = []
+        for batch_id, batch in batches.items():
+            expected = expected_balances[batch_id]
+            recorded = batch["quantity"]
+            if expected != recorded:
+                balance_mismatches.append({
+                    "batch_id": batch_id,
+                    "lot_number": batch["lot_number"],
+                    "expected_quantity": expected,
+                    "recorded_quantity": recorded,
+                })
+
+        for (transfer_id, product_id, lot_number), group in transfer_pairs.items():
+            outgoing = group["out"]
+            incoming = group["in"]
+            if len(outgoing) != 1 or len(incoming) != 1:
+                transfer_issues.append({
+                    "transfer_id": transfer_id,
+                    "product_id": product_id,
+                    "lot_number": lot_number,
+                    "outgoing_rows": len(outgoing),
+                    "incoming_rows": len(incoming),
+                    "reason": "transfer must have exactly one outgoing and one incoming row per lot",
+                })
+                continue
+            source = outgoing[0]
+            destination = incoming[0]
+            if source["quantity"] != destination["quantity"]:
+                transfer_issues.append({
+                    "transfer_id": transfer_id,
+                    "product_id": product_id,
+                    "lot_number": lot_number,
+                    "reason": "transfer quantities do not match",
+                })
+            if source["site_id"] == destination["site_id"]:
+                transfer_issues.append({
+                    "transfer_id": transfer_id,
+                    "product_id": product_id,
+                    "lot_number": lot_number,
+                    "reason": "transfer source and destination sites are identical",
+                })
+
+        clean = (
+            integrity_results == ["ok"]
+            and not foreign_key_violations
+            and not balance_mismatches
+            and not batch_metadata_issues
+            and not transfer_issues
+        )
+        return {
+            "status": "clean" if clean else "issues_found",
+            "integrity_check": integrity_results,
+            "foreign_key_violations": foreign_key_violations,
+            "batch_count": len(batches),
+            "movement_count": len(movement_rows),
+            "batch_balance_mismatches": balance_mismatches,
+            "batch_metadata_issues": batch_metadata_issues,
+            "transfer_issues": transfer_issues,
+        }
+
     def backup_database(self, destination: str | Path) -> dict:
         """Create a non-overwriting, integrity-checked SQLite online backup."""
         if not isinstance(destination, (str, Path)):

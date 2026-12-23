@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0 - 2026-12-23
+
+### Added
+
+- A read-only inventory audit command for SQLite integrity, foreign keys, lot-balance reconciliation, movement-to-batch identity, and paired transfer validation.
+- Service and CLI regression tests for clean audits and deliberately inconsistent inventory/transfer records.
+
+### Improved
+
+- Operators can now identify stock-balance drift and incomplete transfer events without modifying the database.
+
+
 ## 1.2.0 - 2026-12-23
 
 ### Added

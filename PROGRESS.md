@@ -98,3 +98,14 @@ Validation for this pass is pending its GitHub Actions run.
 
 - Backup files are now created with POSIX mode 0600 from the initial file creation, not only chmodded after writing.
 - Added a regression assertion for backup-file permissions.
+
+
+## Fourth refinement pass
+
+- Added a read-only `audit` CLI command.
+- The audit checks SQLite integrity and foreign keys, recomputes lot balances from the append-only movement ledger, validates that each movement references the correct product/site batch, and verifies paired transfer-out/transfer-in events per lot.
+- Added service tests for a clean receipt/dispense/transfer lifecycle and for intentionally corrupted balance and unpaired transfer data.
+- Added CLI coverage and operator/architecture documentation.
+- Bumped the Python package and CMake project version to 1.3.0.
+
+Validation for this pass is pending GitHub Actions.

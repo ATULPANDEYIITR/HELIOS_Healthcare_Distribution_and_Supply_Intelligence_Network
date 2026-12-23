@@ -79,6 +79,8 @@ def _parser() -> argparse.ArgumentParser:
     history = commands.add_parser("history", help="show the append-only stock movement ledger")
     history.add_argument("--limit", type=int, default=100)
 
+    commands.add_parser("audit", help="verify database integrity, lot balances, and transfer pairs")
+
     backup = commands.add_parser("backup", help="create and verify a consistent SQLite database backup")
     backup.add_argument("--destination", required=True, help="new backup file path; existing files are not overwritten")
     return parser
@@ -122,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
             result = service.recommendations(as_of=args.as_of, lookback_days=args.lookback_days)
         elif args.command == "history":
             result = service.movement_history(limit=args.limit)
+        elif args.command == "audit":
+            result = service.audit_inventory()
         elif args.command == "backup":
             result = service.backup_database(args.destination)
         else:

@@ -83,5 +83,31 @@ class CliTests(unittest.TestCase):
             self.assertTrue(Path(destination).is_file())
 
 
+    def test_cli_audit_reports_clean_database(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = str(Path(temporary) / "audit.db")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--db", database, "init-db"]), 0)
+                self.assertEqual(main([
+                    "--db", database, "add-product", "--sku", "MED-AUDIT", "--name", "Audit item",
+                ]), 0)
+                self.assertEqual(main([
+                    "--db", database, "add-site", "--code", "WH-AUDIT", "--name", "Audit warehouse",
+                ]), 0)
+                self.assertEqual(main([
+                    "--db", database, "receive", "--product-id", "1", "--site-id", "1",
+                    "--lot", "LOT-AUDIT", "--quantity", "5",
+                ]), 0)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main(["--db", database, "audit"]), 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["status"], "clean")
+            self.assertEqual(report["batch_count"], 1)
+            self.assertEqual(report["movement_count"], 1)
+
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -36,3 +36,8 @@ The backup command creates the destination exclusively and uses the SQLite onlin
 ## Operational limitations
 
 The CLI does not authenticate users or enforce operator roles. The append-only ledger protects rows against updates and deletes through this application database, but it does not provide cryptographic tamper evidence, remote audit export, or protection against an administrator replacing the database file. SQLite is intended for one host and modest write concurrency. Existing databases are upgraded during initialization: legacy movement rows receive effective_date values backfilled from occurred_at before the append-only update trigger is restored. On POSIX systems the main database file is restricted to mode 0600; Windows deployments must configure equivalent filesystem ACLs. Backups, encryption at rest, access control, retention, monitoring, and disaster recovery remain deployment responsibilities.
+
+
+## Inventory audit
+
+The read-only audit runs SQLite integrity and foreign-key checks, recomputes each lot's expected quantity from the signed movement directions, compares that value with the current batch balance, and validates movement-to-batch product/site identity. For every transfer ID and lot, exactly one transfer-out and one transfer-in row must exist with matching quantities and distinct sites. The report is informational and does not mutate or repair data; it is not a cryptographic signature or proof against a privileged database administrator.

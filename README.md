@@ -18,6 +18,7 @@ HELIOS is an inventory operations tool, not a clinical application. Do not enter
 - Preserve lot and expiry identity across site transfers.
 - Pair each transfer-out and transfer-in event with a generated unique transfer ID.
 - Protect the movement ledger from updates and deletes through SQLite triggers.
+- Audit database integrity, foreign keys, lot balances, and paired transfer events.
 - Report available, expired, and depleted stock.
 - Calculate site-level reorder suggestions using stock, reorder points, recent dispense history, lead time, and safety stock.
 - Emit JSON for scripting and later integration.
@@ -74,6 +75,7 @@ helios --db data/helios.db inventory
 | recommend | Calculate reorder suggestions for product/site pairs |
 | history | Show the append-only stock movement ledger |
 | backup | Create and verify a consistent SQLite database snapshot |
+| audit | Reconcile current lot balances against the movement ledger and check transfer pairs |
 
 Use --help after any command for its options. The global --db argument can be supplied before the subcommand. HELIOS_DB_PATH provides the default database path.
 
@@ -108,6 +110,16 @@ Transfers preserve the lot number and expiry date. Paired TRANSFER_OUT and TRANS
 Recommendations are calculated for each registered product/site pair using batched inventory and movement reads. Lot and movement quantities are summed with Python integers to avoid SQLite aggregate overflow. Average daily dispense uses movement business dates in the lookback window, divided by the number of days in that window. Target quantity is reorder point plus projected usage over lead time and safety-stock days. A recommendation is emitted when unexpired available stock is at or below the reorder point.
 
 This is a transparent baseline heuristic, not a demand-forecasting model. Validate recommendations against supplier constraints, local demand patterns, cold-chain requirements, and operational policy before ordering.
+
+## Inventory audit
+
+Run a read-only integrity and reconciliation check:
+
+~~~powershell
+python -m helios --db data/helios.db audit
+~~~
+
+The audit checks SQLite integrity and foreign keys, recomputes each lot balance from receipt, dispense, and transfer events, verifies movement-to-batch identity, and checks that every transfer has matching outgoing and incoming rows. It returns a JSON report with either `clean` or `issues_found`; investigate every reported mismatch before relying on the affected inventory. The audit does not repair records or establish cryptographic tamper evidence.
 
 ## Database backup
 

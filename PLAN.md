@@ -18,6 +18,7 @@
 - [x] Optimize replenishment reads and prevent aggregate integer overflow.
 - [x] Add a consistent SQLite online backup command with integrity verification.
 - [x] Verify concurrent stock issues cannot oversell a batch.
+- [x] Add read-only ledger-to-balance reconciliation and transfer-pair audit.
 - [ ] Verify a fresh clone and install/build/test solely from the README in a network-enabled environment.
 - [ ] Build and run the container image on a Docker-enabled host.
 - [ ] Add production deployment controls (operator authentication, access roles, encrypted backups, restore drills, and centralized audit retention) before multi-user use.

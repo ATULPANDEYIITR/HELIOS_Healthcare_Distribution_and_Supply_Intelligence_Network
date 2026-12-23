@@ -357,5 +357,56 @@ class HeliosServiceTests(unittest.TestCase):
         self.assertEqual(len(self.service.movement_history()), 2)
 
 
+    def test_inventory_audit_is_clean_after_stock_operations(self) -> None:
+        self.service.receive_stock(
+            self.product["id"], self.site["id"], "LOT-AUDIT", 12,
+            expiry_date="2027-12-31",
+        )
+        self.service.dispense_stock(self.product["id"], self.site["id"], 2)
+        self.service.transfer_stock(
+            self.product["id"], self.site["id"], self.other_site["id"], 3,
+        )
+
+        report = self.service.audit_inventory()
+        self.assertEqual(report["status"], "clean")
+        self.assertEqual(report["integrity_check"], ["ok"])
+        self.assertEqual(report["foreign_key_violations"], [])
+        self.assertEqual(report["batch_count"], 2)
+        self.assertEqual(report["movement_count"], 4)
+        self.assertEqual(report["batch_balance_mismatches"], [])
+        self.assertEqual(report["batch_metadata_issues"], [])
+        self.assertEqual(report["transfer_issues"], [])
+
+    def test_inventory_audit_detects_balance_drift_and_unpaired_transfer(self) -> None:
+        batch = self.service.receive_stock(
+            self.product["id"], self.site["id"], "LOT-DRIFT", 10,
+            expiry_date="2027-12-31",
+        )
+        connection = self.database.connect()
+        try:
+            connection.execute(
+                "UPDATE inventory_batches SET quantity = quantity + 1 WHERE id = ?",
+                (batch["id"],),
+            )
+            connection.execute(
+                """INSERT INTO stock_movements
+                   (movement_type, product_id, batch_id, site_id, quantity,
+                    transfer_id, effective_date, occurred_at)
+                   VALUES ('TRANSFER_OUT', ?, ?, ?, 1, ?, '2026-12-23', '2026-12-23T00:00:00+00:00')""",
+                (self.product["id"], batch["id"], self.site["id"], "transfer-broken"),
+            )
+        finally:
+            connection.close()
+
+        report = self.service.audit_inventory()
+        self.assertEqual(report["status"], "issues_found")
+        self.assertEqual(len(report["batch_balance_mismatches"]), 1)
+        self.assertEqual(report["batch_balance_mismatches"][0]["expected_quantity"], 9)
+        self.assertEqual(report["batch_balance_mismatches"][0]["recorded_quantity"], 11)
+        self.assertEqual(len(report["transfer_issues"]), 1)
+        self.assertIn("exactly one outgoing and one incoming", report["transfer_issues"][0]["reason"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
