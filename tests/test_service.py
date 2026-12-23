@@ -234,7 +234,8 @@ class HeliosServiceTests(unittest.TestCase):
             if item["site_code"] == "WH-01"
         )
         self.assertEqual(recommendation["available_quantity"], 0)
-        self.assertGreater(recommendation["target_quantity"], maximum)
+        expected_target = 5 + ((2 * maximum * 6 + 29) // 30)
+        self.assertEqual(recommendation["target_quantity"], expected_target)
         self.assertGreater(recommendation["recommended_order_quantity"], 0)
 
     def test_legacy_movement_ledger_migrates_to_business_dates(self) -> None:

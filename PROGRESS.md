@@ -80,3 +80,6 @@ Validation for this refinement pass is pending the newly triggered GitHub Action
 - The first 1.1.0 CI run exposed an incorrect test expectation: the overflow scenario also includes an unrelated empty warehouse, for which a valid reorder recommendation is expected.
 - Narrowed the assertion to confirm that the warehouse with aggregate stock above the SQLite integer limit is not incorrectly recommended. The independent empty-warehouse recommendation remains valid.
 - The aggregation implementation was not changed for this correction.
+
+
+- A second incorrect test expectation was corrected: projected usage from two maximum-size movement rows is large but less than one maximum-size lot. The regression now checks the exact integer result rather than comparing it to the single-row limit.
