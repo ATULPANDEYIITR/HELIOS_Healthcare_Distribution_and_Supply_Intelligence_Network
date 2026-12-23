@@ -89,6 +89,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    exit_code = 0
     try:
         service = HeliosService(Database(Path(args.db).expanduser()))
         service.initialize()
@@ -126,13 +127,14 @@ def main(argv: list[str] | None = None) -> int:
             result = service.movement_history(limit=args.limit)
         elif args.command == "audit":
             result = service.audit_inventory()
+            exit_code = 0 if result["status"] == "clean" else 1
         elif args.command == "backup":
             result = service.backup_database(args.destination)
         else:
             parser.error("unknown command")
             return 2
         print(json.dumps(result, indent=2, sort_keys=True))
-        return 0
+        return exit_code
     except HeliosError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

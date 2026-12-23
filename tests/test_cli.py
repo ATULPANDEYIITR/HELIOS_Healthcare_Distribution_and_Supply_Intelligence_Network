@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -106,6 +107,41 @@ class CliTests(unittest.TestCase):
             self.assertEqual(report["batch_count"], 1)
             self.assertEqual(report["movement_count"], 1)
 
+
+
+
+    def test_cli_audit_returns_nonzero_when_issues_are_found(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = str(Path(temporary) / "audit-drift.db")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--db", database, "init-db"]), 0)
+                self.assertEqual(main([
+                    "--db", database, "add-product", "--sku", "MED-DRIFT", "--name", "Drift item",
+                ]), 0)
+                self.assertEqual(main([
+                    "--db", database, "add-site", "--code", "WH-DRIFT", "--name", "Drift warehouse",
+                ]), 0)
+                self.assertEqual(main([
+                    "--db", database, "receive", "--product-id", "1", "--site-id", "1",
+                    "--lot", "LOT-DRIFT", "--quantity", "5",
+                ]), 0)
+
+            connection = sqlite3.connect(database)
+            try:
+                connection.execute(
+                    "UPDATE inventory_batches SET quantity = quantity + 1 WHERE lot_number = 'LOT-DRIFT'"
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                exit_status = main(["--db", database, "audit"])
+            report = json.loads(output.getvalue())
+            self.assertEqual(exit_status, 1)
+            self.assertEqual(report["status"], "issues_found")
+            self.assertEqual(len(report["batch_balance_mismatches"]), 1)
 
 
 

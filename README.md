@@ -119,7 +119,7 @@ Run a read-only integrity and reconciliation check:
 python -m helios --db data/helios.db audit
 ~~~
 
-The audit checks SQLite integrity and foreign keys, recomputes each lot balance from receipt, dispense, and transfer events, verifies movement-to-batch identity, and checks that every transfer has matching outgoing and incoming rows. It returns a JSON report with either `clean` or `issues_found`; investigate every reported mismatch before relying on the affected inventory. The audit does not repair records or establish cryptographic tamper evidence.
+The audit checks SQLite integrity and foreign keys, recomputes each lot balance from receipt, dispense, and transfer events, verifies movement-to-batch identity, and checks that every transfer has matching outgoing and incoming rows. It returns a JSON report with either `clean` or `issues_found`; the CLI exits with status 0 for a clean audit and status 1 when issues are found. Investigate every reported mismatch before relying on the affected inventory. The audit does not repair records or establish cryptographic tamper evidence.
 
 ## Database backup
 

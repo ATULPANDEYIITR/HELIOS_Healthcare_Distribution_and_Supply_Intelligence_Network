@@ -10,6 +10,7 @@
 ### Improved
 
 - Operators can now identify stock-balance drift and incomplete transfer events without modifying the database.
+- Audit findings return a non-zero CLI exit code for reliable shell and CI automation.
 
 
 ## 1.2.0 - 2026-12-23

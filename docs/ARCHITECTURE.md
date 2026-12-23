@@ -41,3 +41,6 @@ The CLI does not authenticate users or enforce operator roles. The append-only l
 ## Inventory audit
 
 The read-only audit runs SQLite integrity and foreign-key checks, recomputes each lot's expected quantity from the signed movement directions, compares that value with the current batch balance, and validates movement-to-batch product/site identity. For every transfer ID and lot, exactly one transfer-out and one transfer-in row must exist with matching quantities and distinct sites. The report is informational and does not mutate or repair data; it is not a cryptographic signature or proof against a privileged database administrator.
+
+
+The CLI exits with status 0 when the audit is clean and status 1 when the report contains any integrity, foreign-key, balance, metadata, or transfer finding. The JSON report is printed in both cases so operators and automation can inspect the exact findings.

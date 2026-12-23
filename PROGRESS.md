@@ -93,7 +93,7 @@ Validation for this refinement pass is pending the newly triggered GitHub Action
 - Added concurrent dispense testing to verify BEGIN IMMEDIATE prevents two simultaneous issues from overselling the same stock.
 - Bumped package and CMake project version to 1.2.0.
 
-Validation for this pass is pending its GitHub Actions run.
+GitHub Actions runs #11 and #12 passed on the 1.2.0 code. Run #12 verified the final backup-permission change; all five jobs passed across Python 3.11/3.12/3.13, C++17 build/CTest, and Docker image build.
 
 
 - Backup files are now created with POSIX mode 0600 from the initial file creation, not only chmodded after writing.
@@ -108,4 +108,7 @@ Validation for this pass is pending its GitHub Actions run.
 - Added CLI coverage and operator/architecture documentation.
 - Bumped the Python package and CMake project version to 1.3.0.
 
-Validation for this pass is pending GitHub Actions.
+GitHub Actions run #13 passed on commit 885c63b00a1725ed9123ee50b0e89f81cbc987e3. All five jobs passed: 36 Python unit/CLI tests on Python 3.11, 3.12, and 3.13; C++17 build/CTest; and Docker image build.
+
+
+- Follow-up hardening: the audit command now exits with status 1 when findings are present while still printing the full JSON report. A CLI regression test covers this behavior; its validation is pending the next Actions run.
