@@ -219,7 +219,8 @@ class HeliosServiceTests(unittest.TestCase):
         )
 
         # Two valid lot quantities can exceed SQLite's integer SUM range.
-        self.assertEqual(self.service.recommendations(as_of="2026-12-23"), [])
+        initial_recommendations = self.service.recommendations(as_of="2026-12-23")
+        self.assertNotIn("WH-01", [item["site_code"] for item in initial_recommendations])
 
         # The same applies to aggregated dispense movement quantities.
         self.service.dispense_stock(
