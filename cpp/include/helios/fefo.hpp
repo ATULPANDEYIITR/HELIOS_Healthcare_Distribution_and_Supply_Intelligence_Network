@@ -26,7 +26,7 @@ inline bool valid_iso_date(const std::string& value) {
         return false;
     }
     const bool leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    const int days_in_month[] = {31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 31, 30, 31, 30, 31};
+    const int days_in_month[] = {31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     return day >= 1 && day <= days_in_month[month - 1];
 }
 

@@ -53,6 +53,13 @@ void test_no_expiry_is_used_after_dated_lots() {
     expect(result[1].lot_number == "NO-EXPIRY" && result[1].quantity == 1, "undated stock is the fallback");
 }
 
+void test_gregorian_leap_year_dates() {
+    expect(helios::valid_iso_date("2024-02-29"), "a leap day in a leap year must be valid");
+    expect(!helios::valid_iso_date("2025-02-29"), "February 29 must be rejected in a common year");
+    expect(!helios::valid_iso_date("1900-02-29"), "a century year not divisible by 400 is not a leap year");
+    expect(helios::valid_iso_date("2000-02-29"), "a century year divisible by 400 is a leap year");
+}
+
 void test_invalid_date_fails() {
     bool failed = false;
     try {
@@ -79,6 +86,7 @@ int main() {
     test_expired_batch_is_skipped();
     test_insufficient_stock_fails();
     test_no_expiry_is_used_after_dated_lots();
+    test_gregorian_leap_year_dates();
     test_invalid_date_fails();
     test_invalid_quantity_fails();
 }
