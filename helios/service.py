@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Iterator
 
 from .db import Database
@@ -404,6 +406,68 @@ class HeliosService:
                     "recommended_order_quantity": max(0, target - available),
                 })
         return result
+
+    def backup_database(self, destination: str | Path) -> dict:
+        """Create a non-overwriting, integrity-checked SQLite online backup."""
+        if not isinstance(destination, (str, Path)):
+            raise ValidationError("backup destination must be a filesystem path")
+        destination_text = str(destination).strip()
+        if not destination_text or any(ord(character) < 32 for character in destination_text):
+            raise ValidationError("backup destination must be a valid filesystem path")
+
+        destination_path = Path(destination_text).expanduser().resolve()
+        source_path = Path(self.database.path).expanduser().resolve()
+        if destination_path == source_path:
+            raise ValidationError("backup destination must differ from the live database path")
+        try:
+            if destination_path.exists() and os.path.samefile(destination_path, source_path):
+                raise ValidationError("backup destination must not refer to the live database file")
+        except OSError:
+            # A broken symlink or inaccessible existing path will be rejected
+            # by the exclusive destination creation below.
+            pass
+
+        destination_path.parent.mkdir(parents=True, exist_ok=True)
+        created = False
+        target: sqlite3.Connection | None = None
+        try:
+            # Exclusive creation prevents accidental replacement of a prior backup.
+            try:
+                with destination_path.open("xb"):
+                    created = True
+            except FileExistsError as error:
+                raise ConflictError("backup destination already exists; choose a new path") from error
+
+            target = sqlite3.connect(str(destination_path), timeout=5.0)
+            with closing(self.database.connect()) as source:
+                source.backup(target, pages=256, sleep=0.01)
+
+            target.execute("PRAGMA foreign_keys = ON")
+            integrity = target.execute("PRAGMA integrity_check").fetchone()[0]
+            foreign_key_violations = target.execute("PRAGMA foreign_key_check").fetchall()
+            target.commit()
+            if integrity != "ok" or foreign_key_violations:
+                raise ValidationError(
+                    "backup verification failed: "
+                    f"integrity={integrity!r}, foreign_key_violations={len(foreign_key_violations)}"
+                )
+            target.close()
+            target = None
+
+            if os.name == "posix":
+                os.chmod(destination_path, 0o600)
+            return {
+                "status": "created",
+                "path": str(destination_path),
+                "integrity": "ok",
+                "foreign_key_violations": 0,
+            }
+        except Exception:
+            if target is not None:
+                target.close()
+            if created:
+                destination_path.unlink(missing_ok=True)
+            raise
 
     def movement_history(self, *, limit: int = 100) -> list[dict]:
         limit = _positive_integer(limit, "limit")

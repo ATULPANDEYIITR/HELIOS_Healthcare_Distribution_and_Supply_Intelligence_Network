@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(HELIOS_Healthcare_Distribution_and_Supply_Intelligence_Network
-        VERSION 1.1.0
+        VERSION 1.2.0
         DESCRIPTION "Healthcare distribution inventory and supply intelligence"
         LANGUAGES CXX)
 

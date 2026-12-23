@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0 - 2026-12-23
+
+### Added
+
+- A non-overwriting SQLite online-backup command with integrity and foreign-key verification.
+- Concurrent-dispense regression coverage to prove transaction locking prevents overselling.
+- Backup CLI and service tests, including refusal to replace existing backup files.
+
+### Improved
+
+- Backup snapshots include committed WAL content through SQLite's online backup API.
+- Failed partial backup files are removed, and POSIX backup files are restricted to owner read/write permissions.
+
+
 ## 1.1.0 - 2026-12-23
 
 ### Added

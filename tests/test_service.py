@@ -3,6 +3,8 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from pathlib import Path
 
 from helios.db import Database
@@ -295,6 +297,60 @@ class HeliosServiceTests(unittest.TestCase):
             self.skipTest("POSIX file permission semantics are not available")
         mode = stat.S_IMODE(self.db_path.stat().st_mode)
         self.assertEqual(mode, 0o600)
+
+
+    def test_online_backup_is_consistent_verified_and_never_overwritten(self) -> None:
+        self.service.receive_stock(
+            self.product["id"], self.site["id"], "LOT-BACKUP", 9,
+            expiry_date="2027-12-31",
+        )
+        destination = self.db_path.parent / "backups" / "helios-snapshot.sqlite3"
+        result = self.service.backup_database(destination)
+        self.assertEqual(result["status"], "created")
+        self.assertEqual(result["integrity"], "ok")
+        self.assertEqual(result["foreign_key_violations"], 0)
+        self.assertTrue(destination.is_file())
+
+        backup_connection = sqlite3.connect(destination)
+        try:
+            quantity = backup_connection.execute(
+                "SELECT quantity FROM inventory_batches WHERE lot_number = 'LOT-BACKUP'"
+            ).fetchone()[0]
+            self.assertEqual(quantity, 9)
+            self.assertEqual(backup_connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        finally:
+            backup_connection.close()
+
+        with self.assertRaises(ConflictError):
+            self.service.backup_database(destination)
+        with self.assertRaises(ValidationError):
+            self.service.backup_database(self.db_path)
+
+    def test_concurrent_dispenses_cannot_oversell_inventory(self) -> None:
+        self.service.receive_stock(
+            self.product["id"], self.site["id"], "LOT-CONCURRENT", 10,
+            expiry_date="2027-12-31",
+        )
+        start = Barrier(2)
+
+        def attempt_issue() -> str:
+            start.wait(timeout=5)
+            try:
+                self.service.dispense_stock(self.product["id"], self.site["id"], 7)
+                return "issued"
+            except InsufficientStockError:
+                return "insufficient"
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(lambda _: attempt_issue(), range(2)))
+
+        self.assertCountEqual(outcomes, ["issued", "insufficient"])
+        remaining = next(
+            item["quantity"] for item in self.service.inventory()
+            if item["lot_number"] == "LOT-CONCURRENT"
+        )
+        self.assertEqual(remaining, 3)
+        self.assertEqual(len(self.service.movement_history()), 2)
 
 
 if __name__ == "__main__":

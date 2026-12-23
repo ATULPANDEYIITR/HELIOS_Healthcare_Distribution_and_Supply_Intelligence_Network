@@ -29,6 +29,10 @@ For each product/site pair, HELIOS sums current positive, unexpired batch quanti
 
 A recommendation is emitted when available stock is less than or equal to the reorder point. Recommended order quantity is the greater of zero and target quantity minus available quantity. This is a transparent baseline heuristic, not a demand forecast model.
 
+## Backup behavior
+
+The backup command creates the destination exclusively and uses the SQLite online backup API to copy a consistent database snapshot, including committed WAL content. It runs PRAGMA integrity_check and foreign_key_check against the destination before reporting success. Existing backup files are never overwritten. Failed partial destinations are removed. POSIX backup files are restricted to mode 0600.
+
 ## Operational limitations
 
 The CLI does not authenticate users or enforce operator roles. The append-only ledger protects rows against updates and deletes through this application database, but it does not provide cryptographic tamper evidence, remote audit export, or protection against an administrator replacing the database file. SQLite is intended for one host and modest write concurrency. Existing databases are upgraded during initialization: legacy movement rows receive effective_date values backfilled from occurred_at before the append-only update trigger is restored. On POSIX systems the main database file is restricted to mode 0600; Windows deployments must configure equivalent filesystem ACLs. Backups, encryption at rest, access control, retention, monitoring, and disaster recovery remain deployment responsibilities.

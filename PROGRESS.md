@@ -34,7 +34,7 @@
 
 ## Local verification
 
-- 30 Python service and CLI tests pass, including migration, backdated business dates, large aggregate quantities, file permissions, and CLI receipt dates.
+- 33 Python service and CLI tests are defined, including migration, backdated business dates, large aggregate quantities, file permissions, CLI receipt dates, online backup, and concurrent stock issues. The latest completed full run passed before backup/concurrency tests were added.
 - Python bytecode compilation passes.
 - CMake configuration and C++ build pass.
 - CTest passes (1/1 test target), including FEFO ordering, expired-lot exclusion, insufficient-stock handling, and leap-year validation.
@@ -83,3 +83,14 @@ Validation for this refinement pass is pending the newly triggered GitHub Action
 
 
 - A second incorrect test expectation was corrected: projected usage from two maximum-size movement rows is large but less than one maximum-size lot. The regression now checks the exact integer result rather than comparing it to the single-row limit.
+
+
+## Third refinement pass
+
+- Added a non-overwriting SQLite online backup service and CLI command.
+- Backup creation uses SQLite's online backup API, validates integrity and foreign keys, removes partial output after failure, and restricts POSIX backup-file permissions.
+- Added tests for backup contents, integrity, refusal to overwrite, and CLI backup invocation.
+- Added concurrent dispense testing to verify BEGIN IMMEDIATE prevents two simultaneous issues from overselling the same stock.
+- Bumped package and CMake project version to 1.2.0.
+
+Validation for this pass is pending its GitHub Actions run.

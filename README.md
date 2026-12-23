@@ -42,6 +42,7 @@ python -m helios --db data/helios.db inventory
 python -m helios --db data/helios.db dispense --product-id 1 --site-id 1 --quantity 12 --reference ISSUE-1001
 python -m helios --db data/helios.db recommend --lookback-days 30
 python -m helios --db data/helios.db history --limit 100
+python -m helios --db data/helios.db backup --destination backups/helios-snapshot.db
 ~~~
 
 Each command prints JSON. The add-product and add-site commands return database IDs; use those IDs for receiving, dispensing, and transferring stock. The first command creates the local database and schema. The database file is excluded from Git.
@@ -72,6 +73,7 @@ helios --db data/helios.db inventory
 | inventory | Show lot-level quantity and expiry status |
 | recommend | Calculate reorder suggestions for product/site pairs |
 | history | Show the append-only stock movement ledger |
+| backup | Create and verify a consistent SQLite database snapshot |
 
 Use --help after any command for its options. The global --db argument can be supplied before the subcommand. HELIOS_DB_PATH provides the default database path.
 
@@ -106,6 +108,16 @@ Transfers preserve the lot number and expiry date. Paired TRANSFER_OUT and TRANS
 Recommendations are calculated for each registered product/site pair using batched inventory and movement reads. Lot and movement quantities are summed with Python integers to avoid SQLite aggregate overflow. Average daily dispense uses movement business dates in the lookback window, divided by the number of days in that window. Target quantity is reorder point plus projected usage over lead time and safety-stock days. A recommendation is emitted when unexpired available stock is at or below the reorder point.
 
 This is a transparent baseline heuristic, not a demand-forecasting model. Validate recommendations against supplier constraints, local demand patterns, cold-chain requirements, and operational policy before ordering.
+
+## Database backup
+
+Create a consistent online backup while HELIOS is in use:
+
+~~~powershell
+python -m helios --db data/helios.db backup --destination backups/helios-snapshot.db
+~~~
+
+The backup command uses SQLite's online backup API, validates the resulting database with integrity and foreign-key checks, and refuses to overwrite an existing destination. The destination directory is created when needed. On POSIX systems, the completed backup file is restricted to owner read/write permissions (0600). Store backups on a separate protected device and test restore procedures regularly; a local backup on the same disk is not disaster recovery.
 
 ## Configuration
 

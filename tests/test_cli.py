@@ -68,5 +68,20 @@ class CliTests(unittest.TestCase):
             self.assertEqual(received["received_at"], "2026-10-15")
 
 
+    def test_cli_creates_database_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = str(Path(temporary) / "live.db")
+            destination = str(Path(temporary) / "backups" / "live-snapshot.db")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--db", database, "init-db"]), 0)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main(["--db", database, "backup", "--destination", destination]), 0)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["status"], "created")
+            self.assertEqual(result["integrity"], "ok")
+            self.assertTrue(Path(destination).is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
