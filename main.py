@@ -1,10 +1,7 @@
-"""
-HELIOS_Healthcare_Distribution_and_Supply_Intelligence_Network
-"""
+"""Compatibility entry point for the HELIOS command-line application."""
 
-def main():
-    print("Project initialized successfully.")
+from helios.cli import main
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

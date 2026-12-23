@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "helios-supply-intelligence"
+version = "1.0.0"
+description = "Auditable inventory, lot traceability, and replenishment planning for healthcare distribution networks."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+helios = "helios.cli:main"
+
+[tool.setuptools]
+packages = ["helios"]
+
+[tool.pytest.ini_options]
+python_files = ["test_*.py"]
+testpaths = ["tests"]
