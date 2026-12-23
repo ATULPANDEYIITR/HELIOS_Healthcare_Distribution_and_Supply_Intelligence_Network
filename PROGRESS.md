@@ -20,6 +20,8 @@
 - f1232c1d550d3e0e81835d4d911f21134572143f — operator documentation, CI, and deployment configuration.
 - 24fdf3a68fa53dcb6daddc9458d429be058bf193 — native calendar validation fix and leap-year regression tests.
 - 870cfd87f01dcbb3741c96ecda6c6b0be5ed4bba — clarify CI matrix job label.
+- 82e1a667e70f868bc4495e4ffbe72ada1d0e776d — record verification and outstanding environment limitations.
+- 7ca8f608e020da5dda558cca9ce7279c60c7d2e0 — correct the Python matrix expression in CI.
 
 ## Decisions
 
@@ -42,19 +44,14 @@
 
 ## GitHub Actions verification
 
-Run 51228115592 completed successfully on application-code commit 24fdf3a68fa53dcb6daddc9458d429be058bf193:
-- Python 3.11: success.
-- Python 3.12: success.
-- Python 3.13: success.
-- C++17 configure/build/CTest: success.
-- Docker image build: success.
-
-The later commit 870cfd8 changes only the Python matrix display label, not the build or test commands.
+- Run 51228115592 completed successfully on application-code commit 24fdf3a68fa53dcb6daddc9458d429be058bf193: Python 3.11, 3.12, and 3.13; C++17 configure/build/CTest; and Docker image build all passed.
+- Run 51228321475 on commit 82e1a667e70f868bc4495e4ffbe72ada1d0e776d failed in the setup-python step for all three Python versions. The workflow contained an unintended literal backslash before the matrix expression, so setup-python requested versions such as \3.11. The application tests were skipped in that run; C++ passed.
+- Corrected the expression to the native GitHub Actions form in commit 7ca8f608e020da5dda558cca9ce7279c60c7d2e0. A run on this corrected workflow is required before final CI sign-off.
 
 ## Remaining limitations
 
 - Outbound DNS in this execution environment cannot resolve github.com, so a fresh git clone and clean-room checkout validation could not be performed.
-- Docker is not installed locally. The image build passed on GitHub Actions, but a local container run was not performed.
+- Docker is not installed locally. The image build passed in the earlier GitHub Actions run, but a local container run was not performed.
 - No live deployment target or credentials were supplied. HELIOS is a local CLI, not a hosted service, so there is no live URL.
 - A Git release tag could not be created with the GitHub actions exposed in this session.
 - Authentication, operator roles, a managed database, encrypted backups, disaster recovery, monitoring, and external-system integration remain future production-hardening work. Do not use this local-first build as a multi-user production service until those controls are implemented and validated.
