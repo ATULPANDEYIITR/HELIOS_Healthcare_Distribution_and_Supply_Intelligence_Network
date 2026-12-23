@@ -188,5 +188,112 @@ class HeliosServiceTests(unittest.TestCase):
             Database(":memory:")
 
 
+    def test_backdated_dispense_uses_business_date_in_replenishment(self) -> None:
+        self.service.receive_stock(
+            self.product["id"], self.site["id"], "LOT-HIST", 10,
+            expiry_date="2027-12-31", received_at="2026-12-01",
+        )
+        self.service.dispense_stock(
+            self.product["id"], self.site["id"], 5, as_of="2026-12-01",
+        )
+
+        history = self.service.movement_history()
+        self.assertEqual(history[0]["effective_date"], "2026-12-01")
+        recommendation = next(
+            item for item in self.service.recommendations(as_of="2026-12-01", lookback_days=30)
+            if item["site_code"] == "WH-01"
+        )
+        self.assertEqual(recommendation["available_quantity"], 5)
+        self.assertEqual(recommendation["average_daily_dispense"], round(5 / 30, 3))
+        self.assertEqual(recommendation["recommended_order_quantity"], 1)
+
+    def test_recommendations_do_not_overflow_on_large_aggregate_values(self) -> None:
+        maximum = 2**63 - 1
+        self.service.receive_stock(
+            self.product["id"], self.site["id"], "LOT-HUGE-A", maximum,
+            expiry_date="2027-12-31",
+        )
+        self.service.receive_stock(
+            self.product["id"], self.site["id"], "LOT-HUGE-B", maximum,
+            expiry_date="2027-12-31",
+        )
+
+        # Two valid lot quantities can exceed SQLite's integer SUM range.
+        self.assertEqual(self.service.recommendations(as_of="2026-12-23"), [])
+
+        # The same applies to aggregated dispense movement quantities.
+        self.service.dispense_stock(
+            self.product["id"], self.site["id"], maximum, as_of="2026-12-23",
+        )
+        self.service.dispense_stock(
+            self.product["id"], self.site["id"], maximum, as_of="2026-12-23",
+        )
+        recommendation = next(
+            item for item in self.service.recommendations(as_of="2026-12-23", lookback_days=30)
+            if item["site_code"] == "WH-01"
+        )
+        self.assertEqual(recommendation["available_quantity"], 0)
+        self.assertGreater(recommendation["target_quantity"], maximum)
+        self.assertGreater(recommendation["recommended_order_quantity"], 0)
+
+    def test_legacy_movement_ledger_migrates_to_business_dates(self) -> None:
+        legacy_path = self.db_path.parent / "legacy.sqlite3"
+        connection = sqlite3.connect(legacy_path)
+        try:
+            connection.executescript("""
+                CREATE TABLE stock_movements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    movement_type TEXT NOT NULL,
+                    product_id INTEGER NOT NULL,
+                    batch_id INTEGER NOT NULL,
+                    site_id INTEGER NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    reference TEXT NOT NULL DEFAULT '',
+                    transfer_id TEXT,
+                    note TEXT NOT NULL DEFAULT '',
+                    occurred_at TEXT NOT NULL
+                );
+                INSERT INTO stock_movements
+                    (movement_type, product_id, batch_id, site_id, quantity, occurred_at)
+                VALUES ('DISPENSE', 1, 1, 1, 2, '2026-11-15T10:30:00+00:00');
+
+                CREATE TRIGGER stock_movements_no_update
+                BEFORE UPDATE ON stock_movements
+                BEGIN
+                    SELECT RAISE(ABORT, 'stock movement ledger is append-only');
+                END;
+                CREATE TRIGGER stock_movements_no_delete
+                BEFORE DELETE ON stock_movements
+                BEGIN
+                    SELECT RAISE(ABORT, 'stock movement ledger is append-only');
+                END;
+            """)
+            connection.commit()
+        finally:
+            connection.close()
+
+        legacy_database = Database(legacy_path)
+        legacy_database.initialize()
+        connection = legacy_database.connect()
+        try:
+            migrated = connection.execute(
+                "SELECT effective_date FROM stock_movements WHERE id = 1"
+            ).fetchone()
+            self.assertEqual(migrated["effective_date"], "2026-11-15")
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("UPDATE stock_movements SET note = 'tampered' WHERE id = 1")
+        finally:
+            connection.close()
+
+    def test_database_file_permissions_are_owner_only_on_posix(self) -> None:
+        import os
+        import stat
+
+        if os.name != "posix":
+            self.skipTest("POSIX file permission semantics are not available")
+        mode = stat.S_IMODE(self.db_path.stat().st_mode)
+        self.assertEqual(mode, 0o600)
+
+
 if __name__ == "__main__":
     unittest.main()

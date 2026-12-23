@@ -34,7 +34,7 @@
 
 ## Local verification
 
-- 25 Python service and CLI tests pass.
+- 30 Python service and CLI tests pass, including migration, backdated business dates, large aggregate quantities, file permissions, and CLI receipt dates.
 - Python bytecode compilation passes.
 - CMake configuration and C++ build pass.
 - CTest passes (1/1 test target), including FEFO ordering, expired-lot exclusion, insufficient-stock handling, and leap-year validation.
@@ -58,3 +58,18 @@
 - No live deployment target or credentials were supplied. HELIOS is a local CLI, not a hosted service, so there is no live URL.
 - A Git release tag could not be created with the GitHub actions exposed in this session.
 - Authentication, operator roles, a managed database, encrypted backups, disaster recovery, monitoring, and external-system integration remain future production-hardening work. Do not use this local-first build as a multi-user production service until those controls are implemented and validated.
+
+
+## Second refinement pass
+
+- Added schema version 2 with a migration that backfills movement business dates from existing UTC timestamps before restoring append-only triggers.
+- Receipt, dispense, and transfer events now retain an effective business date separately from the actual UTC recording timestamp.
+- Added CLI support for backdated receipts through --received-at.
+- Replenishment lookbacks now use effective business dates, not the later recording time.
+- Replaced per-product/site aggregate queries with batched reads and Python integer aggregation, avoiding SQLite SUM overflow on totals beyond the signed 64-bit range.
+- Replaced floating-point projected-usage ceiling with exact integer arithmetic.
+- Restricted the SQLite database file to owner read/write permissions (0600) on POSIX systems.
+- Added regression tests for old-database migration, historical replenishment, huge aggregate values, POSIX permissions, and CLI backdated receipt handling.
+- Bumped package and CMake project version to 1.1.0.
+
+Validation for this refinement pass is pending the newly triggered GitHub Actions run. A local fresh-clone check remains unavailable in this environment.

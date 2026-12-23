@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0 - 2026-12-23
+
+### Added
+
+- Separate effective business dates from actual UTC movement recording timestamps, including migration for existing SQLite databases.
+- Support backdated receipt dates through the CLI and use effective dates in replenishment lookbacks.
+- Restrict SQLite database file permissions to owner read/write on POSIX systems.
+
+### Improved
+
+- Use batched reads instead of per-product/site replenishment queries.
+- Aggregate quantities with Python integers to avoid SQLite signed-integer SUM overflow.
+- Calculate projected usage with exact integer ceiling arithmetic.
+- Add migration, backdated-operation, aggregate-overflow, file-permission, and CLI regression tests.
+
 ## 1.0.0 - 2026-12-23
 
 ### Added

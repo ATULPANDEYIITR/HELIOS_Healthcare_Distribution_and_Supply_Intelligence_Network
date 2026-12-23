@@ -37,7 +37,7 @@ Run these commands from the repository root:
 python -m helios --db data/helios.db init-db
 python -m helios --db data/helios.db add-product --sku MED-001 --name "Sterile saline" --category consumable --unit case --reorder-point 20 --lead-time-days 7 --safety-stock-days 3
 python -m helios --db data/helios.db add-site --code WH-01 --name "Central warehouse" --location "North region"
-python -m helios --db data/helios.db receive --product-id 1 --site-id 1 --lot LOT-2027-01 --quantity 100 --expiry 2027-01-31 --reference PO-1001
+python -m helios --db data/helios.db receive --product-id 1 --site-id 1 --lot LOT-2027-01 --quantity 100 --expiry 2027-01-31 --received-at 2026-12-23 --reference PO-1001
 python -m helios --db data/helios.db inventory
 python -m helios --db data/helios.db dispense --product-id 1 --site-id 1 --quantity 12 --reference ISSUE-1001
 python -m helios --db data/helios.db recommend --lookback-days 30
@@ -83,7 +83,7 @@ Use --help after any command for its options. The global --db argument can be su
 python -m helios --db data/helios.db receive --product-id 1 --site-id 1 --lot LOT-2027-01 --quantity 100 --expiry 2027-01-31 --reference PO-1001 --note "Sealed cartons"
 ~~~
 
-Re-receiving the same product/site/lot increments its quantity and adds a receipt ledger row. The expiry date cannot be changed for an existing lot identity.
+Re-receiving the same product/site/lot increments its quantity and adds a receipt ledger row. The expiry date cannot be changed for an existing lot identity. Use --received-at YYYY-MM-DD to record a backdated business receipt date; the ledger also stores the actual UTC recording timestamp separately.
 
 ### Dispense stock
 
@@ -91,7 +91,7 @@ Re-receiving the same product/site/lot increments its quantity and adds a receip
 python -m helios --db data/helios.db dispense --product-id 1 --site-id 1 --quantity 12 --reference ISSUE-1001
 ~~~
 
-Dispense is all-or-nothing. If sufficient unexpired stock is unavailable, the transaction rolls back and no partial issue is recorded. Expiry dates are inclusive: a batch remains eligible through its expiry date. Use --as-of YYYY-MM-DD to override the business date for reproducible or backdated operations.
+Dispense is all-or-nothing. If sufficient unexpired stock is unavailable, the transaction rolls back and no partial issue is recorded. Expiry dates are inclusive: a batch remains eligible through its expiry date. Use --as-of YYYY-MM-DD to set the business date for reproducible or backdated issues. The business date is retained in the ledger and used by replenishment lookbacks; the actual UTC recording time is retained separately.
 
 ### Transfer stock between sites
 
@@ -103,7 +103,7 @@ Transfers preserve the lot number and expiry date. Paired TRANSFER_OUT and TRANS
 
 ### Replenishment calculation
 
-Recommendations are calculated for each registered product/site pair. Average daily dispense is total quantity dispensed during the lookback window divided by the number of days in that window. Target quantity is reorder point plus projected usage over lead time and safety-stock days. A recommendation is emitted when unexpired available stock is at or below the reorder point.
+Recommendations are calculated for each registered product/site pair using batched inventory and movement reads. Lot and movement quantities are summed with Python integers to avoid SQLite aggregate overflow. Average daily dispense uses movement business dates in the lookback window, divided by the number of days in that window. Target quantity is reorder point plus projected usage over lead time and safety-stock days. A recommendation is emitted when unexpired available stock is at or below the reorder point.
 
 This is a transparent baseline heuristic, not a demand-forecasting model. Validate recommendations against supplier constraints, local demand patterns, cold-chain requirements, and operational policy before ordering.
 
@@ -113,7 +113,7 @@ This is a transparent baseline heuristic, not a demand-forecasting model. Valida
 |---|---|---|
 | HELIOS_DB_PATH | data/helios.db | SQLite database path; overridden by global --db |
 
-The .env.example file is a reference only. The application does not load .env files automatically. Export the variable in your shell or pass --db explicitly.
+On POSIX systems, HELIOS restricts the SQLite database file to owner read/write permissions (0600) when a connection is opened. On Windows, protect the data directory with filesystem ACLs. The .env.example file is a reference only. The application does not load .env files automatically. Export the variable in your shell or pass --db explicitly.
 
 PowerShell example:
 
@@ -128,7 +128,7 @@ python -m helios init-db
 - helios/service.py validates domain inputs and owns FEFO, transfer, and replenishment transactions.
 - helios/db.py defines the SQLite schema, indexes, foreign keys, and append-only ledger triggers.
 - inventory_batches stores current quantity by product, site, and lot.
-- stock_movements records each receipt, dispense, and transfer leg as a positive-quantity event. Movement type defines direction.
+- stock_movements records each receipt, dispense, and transfer leg as a positive-quantity event. Movement type defines direction. effective_date records the business date; occurred_at records the actual UTC ingestion timestamp.
 - cpp/include/helios/fefo.hpp contains the native FEFO reference allocator.
 
 See docs/ARCHITECTURE.md for data model details, transaction boundaries, and operating limitations.

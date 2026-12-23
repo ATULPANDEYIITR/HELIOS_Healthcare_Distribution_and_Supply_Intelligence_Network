@@ -40,5 +40,33 @@ class CliTests(unittest.TestCase):
             self.assertIn("was not found", stderr.getvalue())
 
 
+    def test_cli_accepts_backdated_receipt_date(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = str(Path(temporary) / "cli.db")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--db", database, "init-db"]), 0)
+            product_out = io.StringIO()
+            with contextlib.redirect_stdout(product_out):
+                self.assertEqual(main(["--db", database, "add-product", "--sku", "MED-CLI",
+                                       "--name", "Saline"]), 0)
+            product_id = json.loads(product_out.getvalue())["id"]
+            site_out = io.StringIO()
+            with contextlib.redirect_stdout(site_out):
+                self.assertEqual(main(["--db", database, "add-site", "--code", "WH-CLI",
+                                       "--name", "CLI warehouse"]), 0)
+            site_id = json.loads(site_out.getvalue())["id"]
+
+            receipt_out = io.StringIO()
+            with contextlib.redirect_stdout(receipt_out):
+                self.assertEqual(main([
+                    "--db", database, "receive",
+                    "--product-id", str(product_id), "--site-id", str(site_id),
+                    "--lot", "LOT-CLI", "--quantity", "4",
+                    "--received-at", "2026-10-15",
+                ]), 0)
+            received = json.loads(receipt_out.getvalue())
+            self.assertEqual(received["received_at"], "2026-10-15")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager
@@ -188,9 +187,9 @@ class HeliosService:
                 batch_id = cursor.lastrowid
             connection.execute(
                 """INSERT INTO stock_movements
-                (movement_type, product_id, batch_id, site_id, quantity, reference, note, occurred_at)
-                VALUES ('RECEIPT', ?, ?, ?, ?, ?, ?, ?)""",
-                (product_id, batch_id, site_id, quantity, reference, note, _now()),
+                (movement_type, product_id, batch_id, site_id, quantity, reference, note, effective_date, occurred_at)
+                VALUES ('RECEIPT', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (product_id, batch_id, site_id, quantity, reference, note, received_day, _now()),
             )
             return dict(connection.execute("SELECT * FROM inventory_batches WHERE id = ?", (batch_id,)).fetchone())
 
@@ -244,9 +243,9 @@ class HeliosService:
                 connection.execute("UPDATE inventory_batches SET quantity = quantity - ? WHERE id = ?", (taken, batch["id"]))
                 connection.execute(
                     """INSERT INTO stock_movements
-                    (movement_type, product_id, batch_id, site_id, quantity, reference, note, occurred_at)
-                    VALUES ('DISPENSE', ?, ?, ?, ?, ?, ?, ?)""",
-                    (product_id, batch["id"], site_id, taken, reference, note, _now()),
+                    (movement_type, product_id, batch_id, site_id, quantity, reference, note, effective_date, occurred_at)
+                    VALUES ('DISPENSE', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (product_id, batch["id"], site_id, taken, reference, note, day, _now()),
                 )
                 result.append({"lot_number": batch["lot_number"], "quantity": taken, "batch_id": batch["id"]})
             return result
@@ -309,9 +308,9 @@ class HeliosService:
                 ):
                     connection.execute(
                         """INSERT INTO stock_movements
-                        (movement_type, product_id, batch_id, site_id, quantity, reference, transfer_id, occurred_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                        (movement_type, product_id, batch_id, site_id, taken, reference, transfer_id, _now()),
+                        (movement_type, product_id, batch_id, site_id, quantity, reference, transfer_id, effective_date, occurred_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (movement_type, product_id, batch_id, site_id, taken, reference, transfer_id, day, _now()),
                     )
                 moved.append({"lot_number": source_batch["lot_number"], "quantity": taken})
             return {"reference": reference, "transfer_id": transfer_id, "quantity": quantity, "lots": moved}
@@ -347,6 +346,10 @@ class HeliosService:
         lookback_days = _positive_integer(lookback_days, "lookback days")
         start = date.fromordinal(max(1, day.toordinal() - lookback_days + 1)).isoformat()
         day_string = day.isoformat()
+
+        # Load each source once and aggregate with Python integers. SQLite SUM()
+        # can overflow when individually valid lot or movement quantities exceed
+        # the signed 64-bit range in aggregate.
         with closing(self.database.connect()) as connection:
             pairs = connection.execute(
                 """SELECT p.id AS product_id, p.sku, p.name AS product_name, p.unit,
@@ -354,36 +357,52 @@ class HeliosService:
                           s.id AS site_id, s.code AS site_code, s.name AS site_name
                    FROM products p CROSS JOIN sites s ORDER BY p.sku, s.code"""
             ).fetchall()
-            result = []
-            for pair in pairs:
-                available = connection.execute(
-                    """SELECT COALESCE(SUM(quantity), 0) FROM inventory_batches
-                       WHERE product_id = ? AND site_id = ? AND quantity > 0
-                         AND (expiry_date IS NULL OR expiry_date >= ?)""",
-                    (pair["product_id"], pair["site_id"], day_string),
-                ).fetchone()[0]
-                consumed = connection.execute(
-                    """SELECT COALESCE(SUM(quantity), 0) FROM stock_movements
-                       WHERE product_id = ? AND site_id = ? AND movement_type = 'DISPENSE'
-                         AND substr(occurred_at, 1, 10) >= ? AND substr(occurred_at, 1, 10) <= ?""",
-                    (pair["product_id"], pair["site_id"], start, day_string),
-                ).fetchone()[0]
-                average_daily = consumed / lookback_days
-                target = pair["reorder_point"] + math.ceil(
-                    average_daily * (pair["lead_time_days"] + pair["safety_stock_days"])
-                )
-                if available <= pair["reorder_point"]:
-                    result.append({
-                        "sku": pair["sku"], "product_name": pair["product_name"],
-                        "unit": pair["unit"], "site_code": pair["site_code"],
-                        "site_name": pair["site_name"], "available_quantity": available,
-                        "reorder_point": pair["reorder_point"],
-                        "average_daily_dispense": round(average_daily, 3),
-                        "lead_time_days": pair["lead_time_days"],
-                        "safety_stock_days": pair["safety_stock_days"],
-                        "target_quantity": target,
-                        "recommended_order_quantity": max(0, target - available),
-                    })
+
+            available_by_pair: dict[tuple[int, int], int] = {}
+            batch_rows = connection.execute(
+                """SELECT product_id, site_id, quantity
+                   FROM inventory_batches
+                   WHERE quantity > 0 AND (expiry_date IS NULL OR expiry_date >= ?)""",
+                (day_string,),
+            ).fetchall()
+            for row in batch_rows:
+                key = (row["product_id"], row["site_id"])
+                available_by_pair[key] = available_by_pair.get(key, 0) + row["quantity"]
+
+            consumed_by_pair: dict[tuple[int, int], int] = {}
+            movement_rows = connection.execute(
+                """SELECT product_id, site_id, quantity
+                   FROM stock_movements
+                   WHERE movement_type = 'DISPENSE'
+                     AND effective_date >= ? AND effective_date <= ?""",
+                (start, day_string),
+            ).fetchall()
+            for row in movement_rows:
+                key = (row["product_id"], row["site_id"])
+                consumed_by_pair[key] = consumed_by_pair.get(key, 0) + row["quantity"]
+
+        result = []
+        for pair in pairs:
+            key = (pair["product_id"], pair["site_id"])
+            available = available_by_pair.get(key, 0)
+            consumed = consumed_by_pair.get(key, 0)
+            average_daily = round(consumed / lookback_days, 3)
+            coverage_days = pair["lead_time_days"] + pair["safety_stock_days"]
+            projected_usage = (consumed * coverage_days + lookback_days - 1) // lookback_days
+            target = pair["reorder_point"] + projected_usage
+
+            if available <= pair["reorder_point"]:
+                result.append({
+                    "sku": pair["sku"], "product_name": pair["product_name"],
+                    "unit": pair["unit"], "site_code": pair["site_code"],
+                    "site_name": pair["site_name"], "available_quantity": available,
+                    "reorder_point": pair["reorder_point"],
+                    "average_daily_dispense": average_daily,
+                    "lead_time_days": pair["lead_time_days"],
+                    "safety_stock_days": pair["safety_stock_days"],
+                    "target_quantity": target,
+                    "recommended_order_quantity": max(0, target - available),
+                })
         return result
 
     def movement_history(self, *, limit: int = 100) -> list[dict]:
@@ -393,7 +412,8 @@ class HeliosService:
         with closing(self.database.connect()) as connection:
             rows = connection.execute(
                 """SELECT m.id, m.movement_type, p.sku, s.code AS site_code,
-                          b.lot_number, m.quantity, m.reference, m.transfer_id, m.note, m.occurred_at
+                          b.lot_number, m.quantity, m.reference, m.transfer_id, m.note,
+                          m.effective_date, m.occurred_at
                    FROM stock_movements m
                    JOIN products p ON p.id = m.product_id
                    JOIN sites s ON s.id = m.site_id

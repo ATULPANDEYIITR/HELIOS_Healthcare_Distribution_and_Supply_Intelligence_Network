@@ -14,6 +14,8 @@
 - [x] Add a C++17 FEFO reference allocator and native tests.
 - [x] Add automated CI for Python, C++, and container image builds.
 - [x] Document setup, commands, configuration, architecture, deployment, and troubleshooting.
+- [x] Record business-effective dates separately from UTC audit timestamps and migrate existing databases safely.
+- [x] Optimize replenishment reads and prevent aggregate integer overflow.
 - [ ] Verify a fresh clone and install/build/test solely from the README in a network-enabled environment.
 - [ ] Build and run the container image on a Docker-enabled host.
 - [ ] Add production deployment controls (operator authentication, access roles, encrypted backups, restore drills, and centralized audit retention) before multi-user use.

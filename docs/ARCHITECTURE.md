@@ -9,7 +9,7 @@ The Python application is a local command-line program. cli.py parses arguments 
 - products: SKU, description, unit, reorder point, lead time, and safety-stock policy.
 - sites: warehouse or distribution location identity.
 - inventory_batches: current quantity for one product/site/lot tuple, plus lot expiry and receipt date.
-- stock_movements: append-only event log for receipt, dispense, transfer-out, and transfer-in events.
+- stock_movements: append-only event log for receipt, dispense, transfer-out, and transfer-in events. effective_date is the business date; occurred_at is the actual UTC recording timestamp.
 
 Product SKUs and site codes use case-insensitive uniqueness. A batch is unique by product, site, and lot number. Foreign keys are enabled on every connection. Database triggers reject updates and deletes from the movement ledger.
 
@@ -23,7 +23,7 @@ Stock eligible for issue or transfer must have positive quantity and either no e
 
 ## Replenishment calculation
 
-For each product/site pair, HELIOS sums current positive, unexpired batch quantities. Recent dispense history is summed over the requested lookback window. Average daily dispense is dispensed units divided by lookback days. Target quantity is:
+For each product/site pair, HELIOS sums current positive, unexpired batch quantities. Recent dispense history is selected by effective_date, not the later recording timestamp. Three batched reads load product/site pairs, available batches, and dispense events; Python integer aggregation avoids SQLite signed-integer SUM overflow and eliminates per-pair query loops. Average daily dispense is dispensed units divided by lookback days. Target quantity is:
 
     reorder_point + ceil(average_daily_dispense * (lead_time_days + safety_stock_days))
 
@@ -31,4 +31,4 @@ A recommendation is emitted when available stock is less than or equal to the re
 
 ## Operational limitations
 
-The CLI does not authenticate users or enforce operator roles. The append-only ledger protects rows against updates and deletes through this application database, but it does not provide cryptographic tamper evidence, remote audit export, or protection against an administrator replacing the database file. SQLite is intended for one host and modest write concurrency. Backups, encryption at rest, access control, retention, monitoring, and disaster recovery remain deployment responsibilities.
+The CLI does not authenticate users or enforce operator roles. The append-only ledger protects rows against updates and deletes through this application database, but it does not provide cryptographic tamper evidence, remote audit export, or protection against an administrator replacing the database file. SQLite is intended for one host and modest write concurrency. Existing databases are upgraded during initialization: legacy movement rows receive effective_date values backfilled from occurred_at before the append-only update trigger is restored. On POSIX systems the main database file is restricted to mode 0600; Windows deployments must configure equivalent filesystem ACLs. Backups, encryption at rest, access control, retention, monitoring, and disaster recovery remain deployment responsibilities.

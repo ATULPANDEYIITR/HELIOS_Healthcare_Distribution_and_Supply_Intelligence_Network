@@ -49,6 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     receive.add_argument("--lot", required=True)
     receive.add_argument("--quantity", type=int, required=True)
     receive.add_argument("--expiry", default=None, help="expiry date in YYYY-MM-DD format")
+    receive.add_argument("--received-at", default=None, help="business receipt date (YYYY-MM-DD)")
     receive.add_argument("--reference", default="")
     receive.add_argument("--note", default="")
 
@@ -99,7 +100,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "receive":
             result = service.receive_stock(
                 args.product_id, args.site_id, args.lot, args.quantity,
-                expiry_date=args.expiry, reference=args.reference, note=args.note,
+                expiry_date=args.expiry, received_at=args.received_at,
+                reference=args.reference, note=args.note,
             )
         elif args.command == "dispense":
             result = service.dispense_stock(
