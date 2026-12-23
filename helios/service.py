@@ -1,0 +1,404 @@
+"""Transactional inventory, lot traceability, and replenishment operations."""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+import uuid
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timezone
+from typing import Iterator
+
+from .db import Database
+from .errors import ConflictError, InsufficientStockError, NotFoundError, ValidationError
+
+
+MAX_SQLITE_INTEGER = 9_223_372_036_854_775_807
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _text(value: str, field: str, maximum: int = 120, *, required: bool = True) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{field} must be text")
+    cleaned = value.strip()
+    if required and not cleaned:
+        raise ValidationError(f"{field} is required")
+    if len(cleaned) > maximum:
+        raise ValidationError(f"{field} must be at most {maximum} characters")
+    if any(ord(character) < 32 for character in cleaned):
+        raise ValidationError(f"{field} contains unsupported control characters")
+    return cleaned
+
+
+def _positive_integer(value: int, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValidationError(f"{field} must be a positive integer")
+    if value > MAX_SQLITE_INTEGER:
+        raise ValidationError(f"{field} exceeds the supported SQLite integer range")
+    return value
+
+
+def _nonnegative_integer(value: int, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValidationError(f"{field} must be a non-negative integer")
+    if value > MAX_SQLITE_INTEGER:
+        raise ValidationError(f"{field} exceeds the supported SQLite integer range")
+    return value
+
+
+def _date(value: str | date | None, field: str, *, optional: bool = False) -> str | None:
+    if value is None and optional:
+        return None
+    try:
+        if isinstance(value, datetime):
+            raise ValueError("datetime is not accepted; provide a calendar date")
+        parsed = value if isinstance(value, date) else date.fromisoformat(str(value))
+    except (TypeError, ValueError) as error:
+        raise ValidationError(f"{field} must be a valid ISO date (YYYY-MM-DD)") from error
+    if isinstance(value, str) and parsed.isoformat() != value:
+        raise ValidationError(f"{field} must use YYYY-MM-DD format")
+    return parsed.isoformat()
+
+
+class HeliosService:
+    """Application service; each mutation is committed as one SQLite transaction."""
+
+    def __init__(self, database: Database):
+        self.database = database
+
+    def initialize(self) -> None:
+        self.database.initialize()
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        connection = self.database.connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _require_id(connection: sqlite3.Connection, table: str, record_id: int) -> sqlite3.Row:
+        if (isinstance(record_id, bool) or not isinstance(record_id, int) or
+                record_id <= 0 or record_id > MAX_SQLITE_INTEGER):
+            raise ValidationError(f"{table.rstrip('s')} id must be a supported positive integer")
+        row = connection.execute(f"SELECT * FROM {table} WHERE id = ?", (record_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"{table.rstrip('s').capitalize()} {record_id} was not found")
+        return row
+
+    def add_product(
+        self,
+        sku: str,
+        name: str,
+        *,
+        category: str = "general",
+        unit: str = "each",
+        reorder_point: int = 0,
+        lead_time_days: int = 0,
+        safety_stock_days: int = 0,
+    ) -> dict:
+        sku = _text(sku, "SKU", 64).upper()
+        name = _text(name, "product name", 120)
+        category = _text(category, "category", 80)
+        unit = _text(unit, "unit", 24)
+        reorder_point = _nonnegative_integer(reorder_point, "reorder point")
+        lead_time_days = _nonnegative_integer(lead_time_days, "lead time")
+        safety_stock_days = _nonnegative_integer(safety_stock_days, "safety stock days")
+        with self._transaction() as connection:
+            try:
+                cursor = connection.execute(
+                    """INSERT INTO products
+                    (sku, name, category, unit, reorder_point, lead_time_days, safety_stock_days, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (sku, name, category, unit, reorder_point, lead_time_days, safety_stock_days, _now()),
+                )
+            except sqlite3.IntegrityError as error:
+                raise ConflictError(f"Product SKU '{sku}' already exists or violates a database constraint") from error
+            return dict(connection.execute("SELECT * FROM products WHERE id = ?", (cursor.lastrowid,)).fetchone())
+
+    def add_site(self, code: str, name: str, *, location: str = "") -> dict:
+        code = _text(code, "site code", 48).upper()
+        name = _text(name, "site name", 120)
+        location = _text(location, "site location", 160, required=False)
+        with self._transaction() as connection:
+            try:
+                cursor = connection.execute(
+                    "INSERT INTO sites(code, name, location, created_at) VALUES (?, ?, ?, ?)",
+                    (code, name, location, _now()),
+                )
+            except sqlite3.IntegrityError as error:
+                raise ConflictError(f"Site code '{code}' already exists or violates a database constraint") from error
+            return dict(connection.execute("SELECT * FROM sites WHERE id = ?", (cursor.lastrowid,)).fetchone())
+
+    def receive_stock(
+        self,
+        product_id: int,
+        site_id: int,
+        lot_number: str,
+        quantity: int,
+        *,
+        expiry_date: str | date | None = None,
+        reference: str = "",
+        note: str = "",
+        received_at: str | date | None = None,
+    ) -> dict:
+        quantity = _positive_integer(quantity, "quantity")
+        lot_number = _text(lot_number, "lot number", 80)
+        expiry = _date(expiry_date, "expiry date", optional=True)
+        received_day = _date(received_at, "received date") if received_at is not None else _today()
+        reference = _text(reference, "reference", 120, required=False)
+        note = _text(note, "note", 500, required=False)
+        with self._transaction() as connection:
+            self._require_id(connection, "products", product_id)
+            self._require_id(connection, "sites", site_id)
+            batch = connection.execute(
+                "SELECT * FROM inventory_batches WHERE product_id = ? AND site_id = ? AND lot_number = ?",
+                (product_id, site_id, lot_number),
+            ).fetchone()
+            if batch and batch["expiry_date"] != expiry:
+                raise ConflictError("The same lot cannot be received with a different expiry date")
+            if batch:
+                if batch["quantity"] > MAX_SQLITE_INTEGER - quantity:
+                    raise ValidationError("resulting lot quantity exceeds the supported SQLite integer range")
+                batch_id = batch["id"]
+                connection.execute(
+                    "UPDATE inventory_batches SET quantity = quantity + ? WHERE id = ?",
+                    (quantity, batch_id),
+                )
+            else:
+                cursor = connection.execute(
+                    """INSERT INTO inventory_batches
+                    (product_id, site_id, lot_number, quantity, expiry_date, received_at)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (product_id, site_id, lot_number, quantity, expiry, received_day),
+                )
+                batch_id = cursor.lastrowid
+            connection.execute(
+                """INSERT INTO stock_movements
+                (movement_type, product_id, batch_id, site_id, quantity, reference, note, occurred_at)
+                VALUES ('RECEIPT', ?, ?, ?, ?, ?, ?, ?)""",
+                (product_id, batch_id, site_id, quantity, reference, note, _now()),
+            )
+            return dict(connection.execute("SELECT * FROM inventory_batches WHERE id = ?", (batch_id,)).fetchone())
+
+    @staticmethod
+    def _allocatable_batches(
+        connection: sqlite3.Connection, product_id: int, site_id: int, as_of: str
+    ) -> list[sqlite3.Row]:
+        return connection.execute(
+            """SELECT * FROM inventory_batches
+            WHERE product_id = ? AND site_id = ? AND quantity > 0
+              AND (expiry_date IS NULL OR expiry_date >= ?)
+            ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END,
+                     expiry_date ASC, received_at ASC, lot_number ASC""",
+            (product_id, site_id, as_of),
+        ).fetchall()
+
+    @staticmethod
+    def _plan_allocation(batches: list[sqlite3.Row], quantity: int) -> list[tuple[sqlite3.Row, int]]:
+        remaining = quantity
+        allocation: list[tuple[sqlite3.Row, int]] = []
+        for batch in batches:
+            taken = min(batch["quantity"], remaining)
+            if taken:
+                allocation.append((batch, taken))
+                remaining -= taken
+            if remaining == 0:
+                return allocation
+        raise InsufficientStockError(f"Insufficient unexpired stock: short by {remaining} unit(s)")
+
+    def dispense_stock(
+        self,
+        product_id: int,
+        site_id: int,
+        quantity: int,
+        *,
+        reference: str = "",
+        note: str = "",
+        as_of: str | date | None = None,
+    ) -> list[dict]:
+        quantity = _positive_integer(quantity, "quantity")
+        day = _date(as_of, "as-of date") if as_of is not None else _today()
+        reference = _text(reference, "reference", 120, required=False)
+        note = _text(note, "note", 500, required=False)
+        with self._transaction() as connection:
+            self._require_id(connection, "products", product_id)
+            self._require_id(connection, "sites", site_id)
+            batches = self._allocatable_batches(connection, product_id, site_id, day)
+            allocation = self._plan_allocation(batches, quantity)
+            result = []
+            for batch, taken in allocation:
+                connection.execute("UPDATE inventory_batches SET quantity = quantity - ? WHERE id = ?", (taken, batch["id"]))
+                connection.execute(
+                    """INSERT INTO stock_movements
+                    (movement_type, product_id, batch_id, site_id, quantity, reference, note, occurred_at)
+                    VALUES ('DISPENSE', ?, ?, ?, ?, ?, ?, ?)""",
+                    (product_id, batch["id"], site_id, taken, reference, note, _now()),
+                )
+                result.append({"lot_number": batch["lot_number"], "quantity": taken, "batch_id": batch["id"]})
+            return result
+
+    def transfer_stock(
+        self,
+        product_id: int,
+        source_site_id: int,
+        destination_site_id: int,
+        quantity: int,
+        *,
+        reference: str = "",
+        as_of: str | date | None = None,
+    ) -> dict:
+        quantity = _positive_integer(quantity, "quantity")
+        if source_site_id == destination_site_id:
+            raise ValidationError("source and destination sites must be different")
+        day = _date(as_of, "as-of date") if as_of is not None else _today()
+        reference = _text(reference, "reference", 120, required=False)
+        transfer_id = f"transfer-{uuid.uuid4().hex}"
+        with self._transaction() as connection:
+            self._require_id(connection, "products", product_id)
+            self._require_id(connection, "sites", source_site_id)
+            self._require_id(connection, "sites", destination_site_id)
+            batches = self._allocatable_batches(connection, product_id, source_site_id, day)
+            allocation = self._plan_allocation(batches, quantity)
+            moved = []
+            for source_batch, taken in allocation:
+                destination_batch = connection.execute(
+                    """SELECT * FROM inventory_batches
+                    WHERE product_id = ? AND site_id = ? AND lot_number = ?""",
+                    (product_id, destination_site_id, source_batch["lot_number"]),
+                ).fetchone()
+                if destination_batch and destination_batch["expiry_date"] != source_batch["expiry_date"]:
+                    raise ConflictError("Destination contains the same lot with a different expiry date")
+                if destination_batch and destination_batch["quantity"] > MAX_SQLITE_INTEGER - taken:
+                    raise ValidationError("destination lot quantity exceeds the supported SQLite integer range")
+                connection.execute(
+                    "UPDATE inventory_batches SET quantity = quantity - ? WHERE id = ?",
+                    (taken, source_batch["id"]),
+                )
+                if destination_batch:
+                    destination_batch_id = destination_batch["id"]
+                    connection.execute(
+                        "UPDATE inventory_batches SET quantity = quantity + ? WHERE id = ?",
+                        (taken, destination_batch_id),
+                    )
+                else:
+                    cursor = connection.execute(
+                        """INSERT INTO inventory_batches
+                        (product_id, site_id, lot_number, quantity, expiry_date, received_at)
+                        VALUES (?, ?, ?, ?, ?, ?)""",
+                        (product_id, destination_site_id, source_batch["lot_number"], taken,
+                         source_batch["expiry_date"], source_batch["received_at"]),
+                    )
+                    destination_batch_id = cursor.lastrowid
+                for movement_type, batch_id, site_id in (
+                    ("TRANSFER_OUT", source_batch["id"], source_site_id),
+                    ("TRANSFER_IN", destination_batch_id, destination_site_id),
+                ):
+                    connection.execute(
+                        """INSERT INTO stock_movements
+                        (movement_type, product_id, batch_id, site_id, quantity, reference, transfer_id, occurred_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (movement_type, product_id, batch_id, site_id, taken, reference, transfer_id, _now()),
+                    )
+                moved.append({"lot_number": source_batch["lot_number"], "quantity": taken})
+            return {"reference": reference, "transfer_id": transfer_id, "quantity": quantity, "lots": moved}
+
+    def inventory(self, *, as_of: str | date | None = None) -> list[dict]:
+        day = _date(as_of, "as-of date") if as_of is not None else _today()
+        with closing(self.database.connect()) as connection:
+            rows = connection.execute(
+                """SELECT b.id AS batch_id, p.sku, p.name AS product_name, p.unit,
+                          s.code AS site_code, s.name AS site_name, b.lot_number,
+                          b.quantity, b.expiry_date, b.received_at
+                   FROM inventory_batches b
+                   JOIN products p ON p.id = b.product_id
+                   JOIN sites s ON s.id = b.site_id
+                   ORDER BY p.sku, s.code,
+                     CASE WHEN b.expiry_date IS NULL THEN 1 ELSE 0 END,
+                     b.expiry_date, b.received_at, b.lot_number"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            if item["quantity"] == 0:
+                item["status"] = "DEPLETED"
+            elif item["expiry_date"] is not None and item["expiry_date"] < day:
+                item["status"] = "EXPIRED"
+            else:
+                item["status"] = "AVAILABLE"
+            result.append(item)
+        return result
+
+    def recommendations(self, *, as_of: str | date | None = None, lookback_days: int = 30) -> list[dict]:
+        day = date.fromisoformat(_date(as_of, "as-of date") if as_of is not None else _today())
+        lookback_days = _positive_integer(lookback_days, "lookback days")
+        start = date.fromordinal(max(1, day.toordinal() - lookback_days + 1)).isoformat()
+        day_string = day.isoformat()
+        with closing(self.database.connect()) as connection:
+            pairs = connection.execute(
+                """SELECT p.id AS product_id, p.sku, p.name AS product_name, p.unit,
+                          p.reorder_point, p.lead_time_days, p.safety_stock_days,
+                          s.id AS site_id, s.code AS site_code, s.name AS site_name
+                   FROM products p CROSS JOIN sites s ORDER BY p.sku, s.code"""
+            ).fetchall()
+            result = []
+            for pair in pairs:
+                available = connection.execute(
+                    """SELECT COALESCE(SUM(quantity), 0) FROM inventory_batches
+                       WHERE product_id = ? AND site_id = ? AND quantity > 0
+                         AND (expiry_date IS NULL OR expiry_date >= ?)""",
+                    (pair["product_id"], pair["site_id"], day_string),
+                ).fetchone()[0]
+                consumed = connection.execute(
+                    """SELECT COALESCE(SUM(quantity), 0) FROM stock_movements
+                       WHERE product_id = ? AND site_id = ? AND movement_type = 'DISPENSE'
+                         AND substr(occurred_at, 1, 10) >= ? AND substr(occurred_at, 1, 10) <= ?""",
+                    (pair["product_id"], pair["site_id"], start, day_string),
+                ).fetchone()[0]
+                average_daily = consumed / lookback_days
+                target = pair["reorder_point"] + math.ceil(
+                    average_daily * (pair["lead_time_days"] + pair["safety_stock_days"])
+                )
+                if available <= pair["reorder_point"]:
+                    result.append({
+                        "sku": pair["sku"], "product_name": pair["product_name"],
+                        "unit": pair["unit"], "site_code": pair["site_code"],
+                        "site_name": pair["site_name"], "available_quantity": available,
+                        "reorder_point": pair["reorder_point"],
+                        "average_daily_dispense": round(average_daily, 3),
+                        "lead_time_days": pair["lead_time_days"],
+                        "safety_stock_days": pair["safety_stock_days"],
+                        "target_quantity": target,
+                        "recommended_order_quantity": max(0, target - available),
+                    })
+        return result
+
+    def movement_history(self, *, limit: int = 100) -> list[dict]:
+        limit = _positive_integer(limit, "limit")
+        if limit > 1000:
+            raise ValidationError("limit must not exceed 1000")
+        with closing(self.database.connect()) as connection:
+            rows = connection.execute(
+                """SELECT m.id, m.movement_type, p.sku, s.code AS site_code,
+                          b.lot_number, m.quantity, m.reference, m.transfer_id, m.note, m.occurred_at
+                   FROM stock_movements m
+                   JOIN products p ON p.id = m.product_id
+                   JOIN sites s ON s.id = m.site_id
+                   JOIN inventory_batches b ON b.id = m.batch_id
+                   ORDER BY m.id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]

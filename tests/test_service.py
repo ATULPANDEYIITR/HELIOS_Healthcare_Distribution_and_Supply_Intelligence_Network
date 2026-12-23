@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from helios.db import Database
+from helios.errors import ConflictError, InsufficientStockError, NotFoundError, ValidationError
+from helios.service import HeliosService
+
+
+class HeliosServiceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "helios.sqlite3"
+        self.database = Database(self.db_path)
+        self.service = HeliosService(self.database)
+        self.service.initialize()
+        self.product = self.service.add_product(
+            "MED-001", "Sterile saline", category="consumable", unit="case",
+            reorder_point=5, lead_time_days=4, safety_stock_days=2,
+        )
+        self.site = self.service.add_site("WH-01", "Central warehouse", location="North region")
+        self.other_site = self.service.add_site("WH-02", "Regional warehouse")
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def test_schema_initialization_is_idempotent(self) -> None:
+        self.service.initialize()
+        self.service.initialize()
+        self.assertEqual(self.service.inventory(), [])
+
+    def test_product_and_site_identifiers_are_case_insensitive(self) -> None:
+        with self.assertRaises(ConflictError):
+            self.service.add_product("med-001", "Duplicate SKU")
+        with self.assertRaises(ConflictError):
+            self.service.add_site("wh-01", "Duplicate site")
+
+    def test_product_rejects_negative_reorder_policy(self) -> None:
+        with self.assertRaises(ValidationError):
+            self.service.add_product("BAD-1", "Bad product", reorder_point=-1)
+
+    def test_receive_existing_lot_increments_quantity(self) -> None:
+        first = self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 10, expiry_date="2027-01-31")
+        second = self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 3, expiry_date="2027-01-31")
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(second["quantity"], 13)
+        self.assertEqual(len(self.service.movement_history()), 2)
+
+    def test_receive_same_lot_with_changed_expiry_is_rejected(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 10, expiry_date="2027-01-31")
+        with self.assertRaises(ConflictError):
+            self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 2, expiry_date="2027-02-28")
+
+    def test_receive_rejects_invalid_dates_and_quantities(self) -> None:
+        with self.assertRaises(ValidationError):
+            self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 0)
+        with self.assertRaises(ValidationError):
+            self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 1, expiry_date="31-12-2027")
+
+    def test_dispense_uses_first_expiry_first_out(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-LATE", 10, expiry_date="2027-06-30")
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-EARLY", 4, expiry_date="2027-01-31")
+        allocations = self.service.dispense_stock(self.product["id"], self.site["id"], 7, as_of="2026-12-23")
+        self.assertEqual([(item["lot_number"], item["quantity"]) for item in allocations],
+                         [("LOT-EARLY", 4), ("LOT-LATE", 3)])
+        quantities = {row["lot_number"]: row["quantity"] for row in self.service.inventory()}
+        self.assertEqual(quantities, {"LOT-EARLY": 0, "LOT-LATE": 7})
+
+    def test_expired_stock_is_not_dispensed(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-OLD", 100, expiry_date="2026-12-22")
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-OK", 3, expiry_date="2027-01-01")
+        allocations = self.service.dispense_stock(self.product["id"], self.site["id"], 3, as_of="2026-12-23")
+        self.assertEqual([item["lot_number"] for item in allocations], ["LOT-OK"])
+        stock = {row["lot_number"]: row for row in self.service.inventory(as_of="2026-12-23")}
+        self.assertEqual(stock["LOT-OLD"]["status"], "EXPIRED")
+        self.assertEqual(stock["LOT-OLD"]["quantity"], 100)
+
+    def test_insufficient_dispense_rolls_back_without_partial_issue(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 4, expiry_date="2027-01-31")
+        with self.assertRaises(InsufficientStockError):
+            self.service.dispense_stock(self.product["id"], self.site["id"], 5)
+        row = self.service.inventory()[0]
+        self.assertEqual(row["quantity"], 4)
+        self.assertEqual(len(self.service.movement_history()), 1)
+
+    def test_transfer_preserves_lot_expiry_and_audit_pair(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 12, expiry_date="2027-03-31")
+        result = self.service.transfer_stock(
+            self.product["id"], self.site["id"], self.other_site["id"], 5, reference="MOVE-100"
+        )
+        self.assertEqual(result["quantity"], 5)
+        inventory = self.service.inventory()
+        source = next(row for row in inventory if row["site_code"] == "WH-01")
+        destination = next(row for row in inventory if row["site_code"] == "WH-02")
+        self.assertEqual((source["quantity"], destination["quantity"]), (7, 5))
+        self.assertEqual(source["expiry_date"], destination["expiry_date"])
+        transfers = [row for row in self.service.movement_history() if row["movement_type"].startswith("TRANSFER")]
+        self.assertEqual({row["movement_type"] for row in transfers}, {"TRANSFER_IN", "TRANSFER_OUT"})
+        self.assertEqual({row["reference"] for row in transfers}, {"MOVE-100"})
+        transfer_ids = {row["transfer_id"] for row in transfers}
+        self.assertEqual(len(transfer_ids), 1)
+        self.assertTrue(next(iter(transfer_ids)).startswith("transfer-"))
+        self.assertTrue(result["transfer_id"].startswith("transfer-"))
+
+    def test_transfer_rejects_same_site_and_insufficient_stock(self) -> None:
+        with self.assertRaises(ValidationError):
+            self.service.transfer_stock(self.product["id"], self.site["id"], self.site["id"], 1)
+        with self.assertRaises(InsufficientStockError):
+            self.service.transfer_stock(self.product["id"], self.site["id"], self.other_site["id"], 1)
+
+    def test_transfer_conflict_rolls_back_entire_multi_lot_transfer(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 2, expiry_date="2027-01-31")
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-B", 2, expiry_date="2027-02-28")
+        self.service.receive_stock(self.product["id"], self.other_site["id"], "LOT-B", 1, expiry_date="2027-03-31")
+        with self.assertRaises(ConflictError):
+            self.service.transfer_stock(self.product["id"], self.site["id"], self.other_site["id"], 4)
+        quantities = {(row["site_code"], row["lot_number"]): row["quantity"] for row in self.service.inventory()}
+        self.assertEqual(quantities[("WH-01", "LOT-A")], 2)
+        self.assertEqual(quantities[("WH-01", "LOT-B")], 2)
+        self.assertEqual(quantities[("WH-02", "LOT-B")], 1)
+        self.assertEqual(len(self.service.movement_history()), 3)
+
+    def test_replenishment_uses_dispense_history_and_policy(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 5, expiry_date="2027-12-31")
+        self.service.dispense_stock(self.product["id"], self.site["id"], 2)
+        recommendations = self.service.recommendations(lookback_days=30)
+        main_site = next(item for item in recommendations if item["site_code"] == "WH-01")
+        self.assertEqual(main_site["available_quantity"], 3)
+        self.assertEqual(main_site["recommended_order_quantity"], 3)
+        self.assertEqual(main_site["average_daily_dispense"], round(2 / 30, 3))
+
+    def test_recommendation_excludes_expired_stock(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-OLD", 100, expiry_date="2020-01-01")
+        recommendations = self.service.recommendations(as_of="2026-12-23")
+        main_site = next(item for item in recommendations if item["site_code"] == "WH-01")
+        self.assertEqual(main_site["available_quantity"], 0)
+        self.assertEqual(main_site["recommended_order_quantity"], 5)
+
+    def test_movement_ledger_rejects_updates_and_deletes(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-A", 1)
+        connection = self.database.connect()
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("UPDATE stock_movements SET note = 'tampered' WHERE id = 1")
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("DELETE FROM stock_movements WHERE id = 1")
+        finally:
+            connection.close()
+
+    def test_unknown_product_or_site_is_reported(self) -> None:
+        with self.assertRaises(NotFoundError):
+            self.service.receive_stock(999, self.site["id"], "LOT-A", 1)
+        with self.assertRaises(NotFoundError):
+            self.service.receive_stock(self.product["id"], 999, "LOT-A", 1)
+
+    def test_expiry_date_is_eligible_on_its_expiry_day(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-TODAY", 2, expiry_date="2026-12-23")
+        issued = self.service.dispense_stock(self.product["id"], self.site["id"], 2, as_of="2026-12-23")
+        self.assertEqual(issued[0]["lot_number"], "LOT-TODAY")
+
+    def test_undated_lots_are_used_after_dated_lots(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-UNDATED", 5)
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-DATED", 2, expiry_date="2027-01-01")
+        issued = self.service.dispense_stock(self.product["id"], self.site["id"], 3, as_of="2026-12-23")
+        self.assertEqual([item["lot_number"] for item in issued], ["LOT-DATED", "LOT-UNDATED"])
+
+    def test_existing_lot_quantity_cannot_overflow_sqlite_integer(self) -> None:
+        self.service.receive_stock(self.product["id"], self.site["id"], "LOT-MAX", 2**63 - 1)
+        with self.assertRaises(ValidationError):
+            self.service.receive_stock(self.product["id"], self.site["id"], "LOT-MAX", 1)
+        self.assertEqual(self.service.inventory()[0]["quantity"], 2**63 - 1)
+
+    def test_large_and_boolean_quantities_are_rejected(self) -> None:
+        with self.assertRaises(ValidationError):
+            self.service.receive_stock(self.product["id"], self.site["id"], "LOT-LARGE", 2**63)
+        with self.assertRaises(ValidationError):
+            self.service.receive_stock(self.product["id"], self.site["id"], "LOT-BOOL", True)
+
+    def test_invalid_as_of_date_is_rejected(self) -> None:
+        with self.assertRaises(ValidationError):
+            self.service.inventory(as_of="2026-02-30")
+
+    def test_in_memory_database_is_rejected_explicitly(self) -> None:
+        with self.assertRaises(ValueError):
+            Database(":memory:")
+
+
+if __name__ == "__main__":
+    unittest.main()
