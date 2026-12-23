@@ -1,0 +1,13 @@
+services:
+  helios:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      HELIOS_DB_PATH: /data/helios.db
+    volumes:
+      - helios-data:/data
+    init: true
+
+volumes:
+  helios-data:
