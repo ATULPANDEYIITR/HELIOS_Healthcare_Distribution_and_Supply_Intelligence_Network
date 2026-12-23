@@ -433,8 +433,17 @@ class HeliosService:
         try:
             # Exclusive creation prevents accidental replacement of a prior backup.
             try:
-                with destination_path.open("xb"):
+                if os.name == "posix":
+                    descriptor = os.open(
+                        destination_path,
+                        os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                        0o600,
+                    )
                     created = True
+                    os.close(descriptor)
+                else:
+                    with destination_path.open("xb"):
+                        created = True
             except FileExistsError as error:
                 raise ConflictError("backup destination already exists; choose a new path") from error
 

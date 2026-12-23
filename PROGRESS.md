@@ -94,3 +94,7 @@ Validation for this refinement pass is pending the newly triggered GitHub Action
 - Bumped package and CMake project version to 1.2.0.
 
 Validation for this pass is pending its GitHub Actions run.
+
+
+- Backup files are now created with POSIX mode 0600 from the initial file creation, not only chmodded after writing.
+- Added a regression assertion for backup-file permissions.

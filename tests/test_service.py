@@ -310,6 +310,10 @@ class HeliosServiceTests(unittest.TestCase):
         self.assertEqual(result["integrity"], "ok")
         self.assertEqual(result["foreign_key_violations"], 0)
         self.assertTrue(destination.is_file())
+        import os
+        import stat
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
 
         backup_connection = sqlite3.connect(destination)
         try:
